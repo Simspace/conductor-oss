@@ -21,7 +21,7 @@ echo "Running Nginx in background"
 nginx -e /dev/stderr
 
 # Start the server
-cd /app/libs
+cd /app
 echo "Using java options config: $JAVA_OPTS"
 
 if [ -z "$CONFIG_PROP" ];
