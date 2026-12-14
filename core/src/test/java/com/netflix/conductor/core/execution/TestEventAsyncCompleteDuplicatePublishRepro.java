@@ -15,14 +15,17 @@ package com.netflix.conductor.core.execution;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.Before;
 import org.junit.Test;
 
+import com.netflix.conductor.common.metadata.tasks.TaskDef;
 import com.netflix.conductor.common.metadata.tasks.TaskType;
 import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
@@ -78,6 +81,7 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
 
     private WorkflowExecutorOps workflowExecutor;
     private ExecutionDAOFacade executionDAOFacade;
+    private ObservableQueue recordingQueue;
     private List<Message> publishedMessages;
 
     @Before
@@ -86,7 +90,7 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
         ParametersUtils parametersUtils = new ParametersUtils(objectMapper);
         publishedMessages = new CopyOnWriteArrayList<>();
 
-        ObservableQueue recordingQueue = mock(ObservableQueue.class);
+        recordingQueue = mock(ObservableQueue.class);
         when(recordingQueue.getType()).thenReturn("amqp_exchange");
         when(recordingQueue.getName()).thenReturn("aue.agent.action");
         org.mockito.Mockito.doAnswer(
@@ -412,6 +416,114 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
                 "Sweeper passes after rerun-from-task must not re-publish",
                 2,
                 publishedMessages.size());
+    }
+
+    @Test
+    public void publishFailurePersistsFailedStatusAndAllowsConfiguredRetryToRun() {
+        // Persist deep copies of tasks so reloading from persistence catches any unpersisted
+        // in-memory status transition (e.g. FAILED reverting to IN_PROGRESS on sweep reload).
+        Map<String, TaskModel> persistedTasks = new LinkedHashMap<>();
+        org.mockito.Mockito.doAnswer(
+                        inv -> {
+                            List<TaskModel> created = inv.getArgument(0);
+                            for (TaskModel t : created) {
+                                persistedTasks.put(t.getTaskId(), t.copy());
+                            }
+                            return created;
+                        })
+                .when(executionDAOFacade)
+                .createTasks(any());
+        org.mockito.Mockito.doAnswer(
+                        inv -> {
+                            TaskModel updated = inv.getArgument(0);
+                            persistedTasks.put(updated.getTaskId(), updated.copy());
+                            return null;
+                        })
+                .when(executionDAOFacade)
+                .updateTask(any());
+        org.mockito.Mockito.doAnswer(
+                        inv -> {
+                            List<TaskModel> updated = inv.getArgument(0);
+                            for (TaskModel t : updated) {
+                                persistedTasks.put(t.getTaskId(), t.copy());
+                            }
+                            return null;
+                        })
+                .when(executionDAOFacade)
+                .updateTasks(any());
+
+        AtomicBoolean failFirstPublish = new AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(
+                        inv -> {
+                            if (failFirstPublish.compareAndSet(true, false)) {
+                                throw new RuntimeException("simulated AMQP publish failure");
+                            }
+                            List<Message> batch = inv.getArgument(0);
+                            publishedMessages.addAll(batch);
+                            return null;
+                        })
+                .when(recordingQueue)
+                .publish(any());
+
+        WorkflowTask eventTaskDef = buildAsyncCompleteEventTaskDef("publish_fail_event_ref");
+        TaskDef retryableDef = new TaskDef("generic_type_string");
+        retryableDef.setRetryCount(1);
+        retryableDef.setRetryDelaySeconds(0);
+        eventTaskDef.setTaskDefinition(retryableDef);
+
+        WorkflowDef wfDef = new WorkflowDef();
+        wfDef.setName("publish_failure_retry_repro");
+        wfDef.setVersion(1);
+        wfDef.setTasks(List.of(eventTaskDef));
+
+        WorkflowModel persistedWorkflow = new WorkflowModel();
+        persistedWorkflow.setWorkflowId("wf-publish-fail-1");
+        persistedWorkflow.setWorkflowDefinition(wfDef);
+        persistedWorkflow.setStatus(WorkflowModel.Status.RUNNING);
+        persistedWorkflow.setTasks(new ArrayList<>());
+
+        when(executionDAOFacade.getWorkflowModel(persistedWorkflow.getWorkflowId(), true))
+                .thenAnswer(
+                        inv -> {
+                            WorkflowModel reloaded = new WorkflowModel();
+                            reloaded.setWorkflowId(persistedWorkflow.getWorkflowId());
+                            reloaded.setWorkflowDefinition(wfDef);
+                            reloaded.setStatus(persistedWorkflow.getStatus());
+                            List<TaskModel> copies = new ArrayList<>();
+                            for (TaskModel t : persistedTasks.values()) {
+                                copies.add(t.copy());
+                            }
+                            reloaded.setTasks(copies);
+                            return reloaded;
+                        });
+
+        // First decide(): attempt 1 publish throws -> FAILED is persisted -> retry policy
+        // schedules attempt 2 -> attempt 2 publishes once and stays IN_PROGRESS.
+        workflowExecutor.decide(persistedWorkflow.getWorkflowId());
+
+        List<TaskModel> reloadedTasks = new ArrayList<>(persistedTasks.values());
+        assertEquals(
+                "Persisted tasks must contain failed attempt 1 and retried attempt 2",
+                2,
+                reloadedTasks.size());
+        assertEquals(
+                "Attempt 1 failure must be persisted to the datastore",
+                TaskModel.Status.FAILED,
+                reloadedTasks.get(0).getStatus());
+        assertEquals(
+                "Attempt 2 must be persisted as IN_PROGRESS",
+                TaskModel.Status.IN_PROGRESS,
+                reloadedTasks.get(1).getStatus());
+        assertEquals(
+                "Configured retry attempt must publish exactly once", 1, publishedMessages.size());
+        assertEquals(reloadedTasks.get(1).getTaskId(), publishedMessages.get(0).getId());
+
+        // Subsequent sweeper reloads from persistence must not re-publish
+        for (int sweep = 0; sweep < 3; sweep++) {
+            workflowExecutor.decide(persistedWorkflow.getWorkflowId());
+        }
+        assertEquals(
+                "Subsequent sweeps after reload must not re-publish", 1, publishedMessages.size());
     }
 
     private WorkflowTask buildAsyncCompleteEventTaskDef(String refName) {
