@@ -188,22 +188,18 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
                 .thenReturn(workflow);
 
         // 1) Initial decide() on workflow start — must publish EXACTLY ONCE (no double publish)
+        //    and must NOT call updateTasks for the asyncComplete EVENT task after publish
+        // (race-free)
         workflowExecutor.decide(workflow.getWorkflowId());
 
         assertEquals(1, workflow.getTasks().size());
         TaskModel scheduledEventTask = workflow.getTasks().get(0);
         assertEquals(TaskModel.Status.IN_PROGRESS, scheduledEventTask.getStatus());
         assertEquals(
-                scheduledEventTask.getTaskId(),
-                scheduledEventTask.getOutputData().get("event_published"));
-        assertEquals(
                 "Single initial decide() must publish the asyncComplete EVENT task exactly once",
                 1,
                 publishedMessages.size());
-        org.junit.Assert.assertFalse(
-                "Published AMQP payload must not include internal event_published marker",
-                publishedMessages.get(0).getPayload().contains("event_published"));
-        org.mockito.Mockito.verify(executionDAOFacade, org.mockito.Mockito.atLeastOnce())
+        org.mockito.Mockito.verify(executionDAOFacade, org.mockito.Mockito.never())
                 .updateTasks(
                         org.mockito.ArgumentMatchers.argThat(
                                 tasks ->
@@ -212,15 +208,9 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
                                                         .anyMatch(
                                                                 t ->
                                                                         t.getTaskId()
-                                                                                        .equals(
-                                                                                                scheduledEventTask
-                                                                                                        .getTaskId())
-                                                                                && scheduledEventTask
-                                                                                        .getTaskId()
-                                                                                        .equals(
-                                                                                                t.getOutputData()
-                                                                                                        .get(
-                                                                                                                "event_published")))));
+                                                                                .equals(
+                                                                                        scheduledEventTask
+                                                                                                .getTaskId()))));
 
         // 2) Simulate 3 WorkflowSweeper passes (90s of a long task) — must publish 0 duplicates
         for (int sweep = 0; sweep < 3; sweep++) {

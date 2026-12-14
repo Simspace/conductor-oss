@@ -15,7 +15,6 @@ package com.netflix.conductor.core.execution.tasks;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +42,6 @@ public class Event extends WorkflowSystemTask {
     public static final String NAME = "EVENT";
 
     private static final String EVENT_PRODUCED = "event_produced";
-    static final String EVENT_PUBLISHED = "event_published";
 
     private final ObjectMapper objectMapper;
     private final ParametersUtils parametersUtils;
@@ -67,7 +65,6 @@ public class Event extends WorkflowSystemTask {
         payload.put("taskToDomain", workflow.getTaskToDomain());
 
         task.setStatus(TaskModel.Status.IN_PROGRESS);
-        task.getOutputData().remove(EVENT_PUBLISHED);
         task.addOutput(payload);
 
         try {
@@ -86,25 +83,16 @@ public class Event extends WorkflowSystemTask {
     @Override
     public boolean execute(
             WorkflowModel workflow, TaskModel task, WorkflowExecutor workflowExecutor) {
-        if (Objects.equals(task.getTaskId(), task.getOutputData().get(EVENT_PUBLISHED))) {
-            LOGGER.debug(
-                    "Skipping duplicate publish for already-published EVENT task: {}, workflow: {}",
-                    task.getTaskId(),
-                    workflow.getWorkflowId());
-            return false;
-        }
-
         try {
             String queueName = (String) task.getOutputData().get(EVENT_PRODUCED);
             ObservableQueue queue = getQueue(queueName, task.getTaskId());
             Message message = getPopulatedMessage(task);
             queue.publish(List.of(message));
             LOGGER.debug("Published message:{} to queue:{}", message.getId(), queue.getName());
-            task.addOutput(EVENT_PUBLISHED, task.getTaskId());
             if (!isAsyncComplete(task)) {
                 task.setStatus(TaskModel.Status.COMPLETED);
+                return true;
             }
-            return true;
         } catch (JsonProcessingException jpe) {
             task.setStatus(TaskModel.Status.FAILED);
             task.setReasonForIncompletion("Error serializing JSON payload: " + jpe.getMessage());

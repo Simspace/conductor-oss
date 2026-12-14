@@ -1150,6 +1150,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 List<TaskModel> tasksToBeUpdated = outcome.tasksToBeUpdated;
 
                 tasksToBeScheduled = dedupAndAddTasks(workflow, tasksToBeScheduled);
+                Set<String> newlyScheduledTaskIds =
+                        tasksToBeScheduled.stream()
+                                .map(TaskModel::getTaskId)
+                                .collect(Collectors.toSet());
 
                 boolean stateChanged = scheduleTask(workflow, tasksToBeScheduled);
 
@@ -1159,6 +1163,11 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             && NON_TERMINAL_TASK.test(task)) {
                         WorkflowSystemTask workflowSystemTask =
                                 systemTaskRegistry.get(task.getTaskType());
+                        if (TaskType.TASK_TYPE_EVENT.equals(task.getTaskType())
+                                && workflowSystemTask.isAsyncComplete(task)
+                                && !newlyScheduledTaskIds.contains(task.getTaskId())) {
+                            continue;
+                        }
                         if (!workflowSystemTask.isAsync()
                                 && workflowSystemTask.execute(workflow, task, this)) {
                             tasksToBeUpdated.add(task);

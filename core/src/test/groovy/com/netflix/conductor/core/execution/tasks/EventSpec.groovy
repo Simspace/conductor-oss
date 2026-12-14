@@ -189,22 +189,13 @@ class EventSpec extends Specification {
         boolean isTaskUpdateRequired = event.execute(workflow, task, null)
 
         then:
-        isTaskUpdateRequired
+        !isTaskUpdateRequired
         task.status == TaskModel.Status.IN_PROGRESS
-        task.outputData['event_published'] == task.taskId
         verifyOutputData(task, queueName)
         1 * eventQueues.getQueue(queueName) >> observableQueue
         // capture the Message object sent to the publish method. Event.start sends a list with one Message object
         1 * observableQueue.publish({ it.size() == 1 }) >> { args -> expectedMessage = args[0][0] as Message }
         verifyMessage(expectedMessage, task)
-
-        when:
-        boolean secondUpdateRequired = event.execute(workflow, task, null)
-
-        then:
-        !secondUpdateRequired
-        task.status == TaskModel.Status.IN_PROGRESS
-        0 * observableQueue.publish(_)
     }
 
     def "event task with incorrect 'conductor' sink value"() {
