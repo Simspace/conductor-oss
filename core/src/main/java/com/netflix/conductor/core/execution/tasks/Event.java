@@ -100,6 +100,7 @@ public class Event extends WorkflowSystemTask {
                     "Error serializing JSON payload for task: {}, workflow: {}",
                     task.getTaskId(),
                     workflow.getWorkflowId());
+            return true;
         } catch (Exception e) {
             task.setStatus(TaskModel.Status.FAILED);
             task.setReasonForIncompletion(e.getMessage());
@@ -108,6 +109,7 @@ public class Event extends WorkflowSystemTask {
                     task.getTaskId(),
                     workflow.getWorkflowId(),
                     e);
+            return true;
         }
         return false;
     }

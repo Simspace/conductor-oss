@@ -1159,6 +1159,10 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                             && NON_TERMINAL_TASK.test(task)) {
                         WorkflowSystemTask workflowSystemTask =
                                 systemTaskRegistry.get(task.getTaskType());
+                        if (TaskType.TASK_TYPE_EVENT.equals(task.getTaskType())
+                                && workflowSystemTask.isAsyncComplete(task)) {
+                            continue;
+                        }
                         if (!workflowSystemTask.isAsync()
                                 && workflowSystemTask.execute(workflow, task, this)) {
                             tasksToBeUpdated.add(task);
@@ -1654,6 +1658,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     }
                     startedSystemTasks = true;
                     executionDAOFacade.updateTask(task);
+                    executeAsyncCompleteEventTask(workflow, task, workflowSystemTask);
                 } else {
                     tasksToBeQueued.add(task);
                 }
@@ -1867,6 +1872,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 }
             }
             executionDAOFacade.updateTask(rerunFromTask);
+            if (systemTaskRegistry.isSystemTask(rerunFromTask.getTaskType())) {
+                WorkflowSystemTask workflowSystemTask =
+                        systemTaskRegistry.get(rerunFromTask.getTaskType());
+                if (!workflowSystemTask.isAsync()) {
+                    executeAsyncCompleteEventTask(workflow, rerunFromTask, workflowSystemTask);
+                }
+            }
             decide(workflow.getWorkflowId());
             return true;
         }
@@ -1894,6 +1906,17 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 });
         scheduleTask(workflow, scheduledLoopOverTasks);
         workflow.getTasks().addAll(scheduledLoopOverTasks);
+    }
+
+    private void executeAsyncCompleteEventTask(
+            WorkflowModel workflow, TaskModel task, WorkflowSystemTask workflowSystemTask) {
+        if (TaskType.TASK_TYPE_EVENT.equals(task.getTaskType())
+                && workflowSystemTask.isAsyncComplete(task)
+                && NON_TERMINAL_TASK.test(task)) {
+            if (workflowSystemTask.execute(workflow, task, this)) {
+                executionDAOFacade.updateTask(task);
+            }
+        }
     }
 
     private TaskDef getTaskDefinition(TaskModel task) {
