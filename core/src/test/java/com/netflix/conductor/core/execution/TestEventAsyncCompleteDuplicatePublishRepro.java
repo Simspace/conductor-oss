@@ -24,6 +24,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import com.netflix.conductor.common.metadata.tasks.TaskType;
+import com.netflix.conductor.common.metadata.workflow.RerunWorkflowRequest;
 import com.netflix.conductor.common.metadata.workflow.WorkflowDef;
 import com.netflix.conductor.common.metadata.workflow.WorkflowTask;
 import com.netflix.conductor.core.config.ConductorProperties;
@@ -32,8 +33,10 @@ import com.netflix.conductor.core.events.EventQueueProvider;
 import com.netflix.conductor.core.events.EventQueues;
 import com.netflix.conductor.core.events.queue.Message;
 import com.netflix.conductor.core.events.queue.ObservableQueue;
+import com.netflix.conductor.core.execution.mapper.DoWhileTaskMapper;
 import com.netflix.conductor.core.execution.mapper.EventTaskMapper;
 import com.netflix.conductor.core.execution.mapper.TaskMapper;
+import com.netflix.conductor.core.execution.tasks.DoWhile;
 import com.netflix.conductor.core.execution.tasks.Event;
 import com.netflix.conductor.core.execution.tasks.SystemTaskRegistry;
 import com.netflix.conductor.core.listener.TaskStatusListener;
@@ -112,12 +115,17 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
         providers.put("amqp_exchange", amqpProvider);
         EventQueues eventQueues = new EventQueues(providers, parametersUtils);
 
+        executionDAOFacade = mock(ExecutionDAOFacade.class);
         Event eventSystemTask = new Event(eventQueues, parametersUtils, objectMapper);
-        SystemTaskRegistry systemTaskRegistry = new SystemTaskRegistry(Set.of(eventSystemTask));
+        DoWhile doWhileSystemTask = new DoWhile(parametersUtils, executionDAOFacade);
+        SystemTaskRegistry systemTaskRegistry =
+                new SystemTaskRegistry(Set.of(eventSystemTask, doWhileSystemTask));
 
         MetadataDAO metadataDAO = mock(MetadataDAO.class);
         Map<String, TaskMapper> taskMappers = new HashMap<>();
         taskMappers.put(TaskType.EVENT.name(), new EventTaskMapper(parametersUtils));
+        taskMappers.put(
+                TaskType.DO_WHILE.name(), new DoWhileTaskMapper(metadataDAO, parametersUtils));
 
         DeciderService deciderService =
                 new DeciderService(
@@ -130,7 +138,6 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
                         Map.of(),
                         Duration.ofMinutes(1));
 
-        executionDAOFacade = mock(ExecutionDAOFacade.class);
         QueueDAO queueDAO = mock(QueueDAO.class);
         ConductorProperties properties = mock(ConductorProperties.class);
         ExecutionLockService executionLockService = mock(ExecutionLockService.class);
@@ -240,5 +247,187 @@ public class TestEventAsyncCompleteDuplicatePublishRepro {
                 2,
                 publishedMessages.size());
         assertEquals(retryTask.getTaskId(), publishedMessages.get(1).getId());
+    }
+
+    @Test
+    public void doWhileScheduleNextIterationPublishesAsyncCompleteEventOnceAndSkipsSweeps() {
+        WorkflowTask eventTaskDef = buildAsyncCompleteEventTaskDef("loop_event_ref");
+
+        WorkflowTask doWhileTaskDef = new WorkflowTask();
+        doWhileTaskDef.setName("loop_task");
+        doWhileTaskDef.setTaskReferenceName("loop_task_ref");
+        doWhileTaskDef.setType(TaskType.DO_WHILE.name());
+        doWhileTaskDef.setLoopCondition(
+                "if ($.loop_task_ref['iteration'] < 2) { true; } else { false; }");
+        doWhileTaskDef.setLoopOver(List.of(eventTaskDef));
+
+        WorkflowDef wfDef = new WorkflowDef();
+        wfDef.setName("do_while_async_event_repro");
+        wfDef.setVersion(1);
+        wfDef.setTasks(List.of(doWhileTaskDef));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("wf-dowhile-1");
+        workflow.setWorkflowDefinition(wfDef);
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setTasks(new ArrayList<>());
+
+        when(executionDAOFacade.getWorkflowModel(workflow.getWorkflowId(), true))
+                .thenReturn(workflow);
+
+        // Iteration 1 scheduled via DoWhile -> scheduleNextIteration() -> scheduleTask()
+        workflowExecutor.decide(workflow.getWorkflowId());
+        assertEquals(
+                "DO_WHILE iteration 1 must publish asyncComplete EVENT exactly once",
+                1,
+                publishedMessages.size());
+
+        TaskModel iter1Event =
+                workflow.getTasks().stream()
+                        .filter(t -> TaskType.TASK_TYPE_EVENT.equals(t.getTaskType()))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals(TaskModel.Status.IN_PROGRESS, iter1Event.getStatus());
+        assertEquals(iter1Event.getTaskId(), publishedMessages.get(0).getId());
+
+        // Subsequent sweeper passes must not re-publish
+        for (int sweep = 0; sweep < 3; sweep++) {
+            workflowExecutor.decide(workflow.getWorkflowId());
+        }
+        assertEquals(
+                "Sweeper passes during DO_WHILE iteration 1 must not re-publish",
+                1,
+                publishedMessages.size());
+
+        // Complete iteration 1 -> iteration 2 scheduled via scheduleNextIteration()
+        iter1Event.setStatus(TaskModel.Status.COMPLETED);
+        workflowExecutor.decide(workflow.getWorkflowId());
+        assertEquals(
+                "DO_WHILE iteration 2 must publish asyncComplete EVENT exactly once (2 total)",
+                2,
+                publishedMessages.size());
+
+        for (int sweep = 0; sweep < 3; sweep++) {
+            workflowExecutor.decide(workflow.getWorkflowId());
+        }
+        assertEquals(
+                "Sweeper passes during DO_WHILE iteration 2 must not re-publish",
+                2,
+                publishedMessages.size());
+    }
+
+    @Test
+    public void manualRetryPublishesReplacementAsyncCompleteEventOnceAndSkipsSweeps() {
+        WorkflowTask eventTaskDef = buildAsyncCompleteEventTaskDef("manual_retry_event_ref");
+
+        WorkflowDef wfDef = new WorkflowDef();
+        wfDef.setName("manual_retry_async_event_repro");
+        wfDef.setVersion(1);
+        wfDef.setTasks(List.of(eventTaskDef));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("wf-manual-retry-1");
+        workflow.setWorkflowDefinition(wfDef);
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setTasks(new ArrayList<>());
+
+        when(executionDAOFacade.getWorkflowModel(workflow.getWorkflowId(), true))
+                .thenReturn(workflow);
+
+        // Initial run
+        workflowExecutor.decide(workflow.getWorkflowId());
+        assertEquals(1, publishedMessages.size());
+        TaskModel firstAttempt = workflow.getTasks().get(0);
+
+        // Fail the task and workflow (no auto-retries configured)
+        firstAttempt.setStatus(TaskModel.Status.FAILED);
+        workflowExecutor.decide(workflow.getWorkflowId());
+        assertEquals(WorkflowModel.Status.FAILED, workflow.getStatus());
+
+        // Manual retry schedules replacement directly via scheduleTask()
+        workflowExecutor.retry(workflow.getWorkflowId(), false);
+        assertEquals(
+                "Manual retry must publish replacement asyncComplete EVENT exactly once (2 total)",
+                2,
+                publishedMessages.size());
+        TaskModel replacement = workflow.getTasks().get(1);
+        assertEquals(TaskModel.Status.IN_PROGRESS, replacement.getStatus());
+        assertEquals(replacement.getTaskId(), publishedMessages.get(1).getId());
+
+        // Subsequent sweeper passes must not re-publish
+        for (int sweep = 0; sweep < 3; sweep++) {
+            workflowExecutor.decide(workflow.getWorkflowId());
+        }
+        assertEquals(
+                "Sweeper passes after manual retry must not re-publish",
+                2,
+                publishedMessages.size());
+    }
+
+    @Test
+    public void rerunFromTaskPublishesRestartedAsyncCompleteEventOnceAndSkipsSweeps() {
+        WorkflowTask eventTaskDef = buildAsyncCompleteEventTaskDef("rerun_event_ref");
+
+        WorkflowDef wfDef = new WorkflowDef();
+        wfDef.setName("rerun_async_event_repro");
+        wfDef.setVersion(1);
+        wfDef.setTasks(List.of(eventTaskDef));
+
+        WorkflowModel workflow = new WorkflowModel();
+        workflow.setWorkflowId("wf-rerun-1");
+        workflow.setWorkflowDefinition(wfDef);
+        workflow.setStatus(WorkflowModel.Status.RUNNING);
+        workflow.setCreateTime(System.currentTimeMillis());
+        workflow.setTasks(new ArrayList<>());
+
+        when(executionDAOFacade.getWorkflowModel(workflow.getWorkflowId(), true))
+                .thenReturn(workflow);
+
+        // Initial run and complete workflow
+        workflowExecutor.decide(workflow.getWorkflowId());
+        assertEquals(1, publishedMessages.size());
+        TaskModel eventTask = workflow.getTasks().get(0);
+        eventTask.setStatus(TaskModel.Status.COMPLETED);
+        workflowExecutor.decide(workflow.getWorkflowId());
+        assertEquals(WorkflowModel.Status.COMPLETED, workflow.getStatus());
+
+        // Rerun from the existing EVENT task
+        RerunWorkflowRequest rerunRequest = new RerunWorkflowRequest();
+        rerunRequest.setReRunFromWorkflowId(workflow.getWorkflowId());
+        rerunRequest.setReRunFromTaskId(eventTask.getTaskId());
+        workflowExecutor.rerun(rerunRequest);
+
+        assertEquals(TaskModel.Status.IN_PROGRESS, eventTask.getStatus());
+        assertEquals(
+                "Rerun from task must publish restarted asyncComplete EVENT exactly once (2 total)",
+                2,
+                publishedMessages.size());
+        assertEquals(eventTask.getTaskId(), publishedMessages.get(1).getId());
+
+        // Subsequent sweeper passes must not re-publish
+        for (int sweep = 0; sweep < 3; sweep++) {
+            workflowExecutor.decide(workflow.getWorkflowId());
+        }
+        assertEquals(
+                "Sweeper passes after rerun-from-task must not re-publish",
+                2,
+                publishedMessages.size());
+    }
+
+    private WorkflowTask buildAsyncCompleteEventTaskDef(String refName) {
+        WorkflowTask eventTaskDef = new WorkflowTask();
+        eventTaskDef.setName("generic_type_string");
+        eventTaskDef.setTaskReferenceName(refName);
+        eventTaskDef.setType(TaskType.EVENT.name());
+        eventTaskDef.setSink(
+                "amqp_exchange:aue.agent.action?routingKey=aue.agent.action.agent-1.range-1");
+        eventTaskDef.setAsyncComplete(true);
+        Map<String, Object> inputParams = new HashMap<>();
+        inputParams.put("asyncComplete", true);
+        inputParams.put(
+                "sink",
+                "amqp_exchange:aue.agent.action?routingKey=aue.agent.action.agent-1.range-1");
+        eventTaskDef.setInputParameters(inputParams);
+        return eventTaskDef;
     }
 }

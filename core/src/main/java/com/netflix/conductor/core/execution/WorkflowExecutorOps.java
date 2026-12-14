@@ -1150,10 +1150,6 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 List<TaskModel> tasksToBeUpdated = outcome.tasksToBeUpdated;
 
                 tasksToBeScheduled = dedupAndAddTasks(workflow, tasksToBeScheduled);
-                Set<String> newlyScheduledTaskIds =
-                        tasksToBeScheduled.stream()
-                                .map(TaskModel::getTaskId)
-                                .collect(Collectors.toSet());
 
                 boolean stateChanged = scheduleTask(workflow, tasksToBeScheduled);
 
@@ -1164,8 +1160,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         WorkflowSystemTask workflowSystemTask =
                                 systemTaskRegistry.get(task.getTaskType());
                         if (TaskType.TASK_TYPE_EVENT.equals(task.getTaskType())
-                                && workflowSystemTask.isAsyncComplete(task)
-                                && !newlyScheduledTaskIds.contains(task.getTaskId())) {
+                                && workflowSystemTask.isAsyncComplete(task)) {
                             continue;
                         }
                         if (!workflowSystemTask.isAsync()
@@ -1663,6 +1658,7 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                     }
                     startedSystemTasks = true;
                     executionDAOFacade.updateTask(task);
+                    executeAsyncCompleteEventTask(workflow, task, workflowSystemTask);
                 } else {
                     tasksToBeQueued.add(task);
                 }
@@ -1876,6 +1872,13 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 }
             }
             executionDAOFacade.updateTask(rerunFromTask);
+            if (systemTaskRegistry.isSystemTask(rerunFromTask.getTaskType())) {
+                WorkflowSystemTask workflowSystemTask =
+                        systemTaskRegistry.get(rerunFromTask.getTaskType());
+                if (!workflowSystemTask.isAsync()) {
+                    executeAsyncCompleteEventTask(workflow, rerunFromTask, workflowSystemTask);
+                }
+            }
             decide(workflow.getWorkflowId());
             return true;
         }
@@ -1903,6 +1906,17 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                 });
         scheduleTask(workflow, scheduledLoopOverTasks);
         workflow.getTasks().addAll(scheduledLoopOverTasks);
+    }
+
+    private void executeAsyncCompleteEventTask(
+            WorkflowModel workflow, TaskModel task, WorkflowSystemTask workflowSystemTask) {
+        if (TaskType.TASK_TYPE_EVENT.equals(task.getTaskType())
+                && workflowSystemTask.isAsyncComplete(task)
+                && NON_TERMINAL_TASK.test(task)) {
+            if (workflowSystemTask.execute(workflow, task, this)) {
+                executionDAOFacade.updateTask(task);
+            }
+        }
     }
 
     private TaskDef getTaskDefinition(TaskModel task) {
