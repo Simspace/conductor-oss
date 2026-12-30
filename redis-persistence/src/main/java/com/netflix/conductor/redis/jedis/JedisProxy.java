@@ -75,6 +75,9 @@ public class JedisProxy {
      * Preserves order and nulls. Redis Cluster task keys can span slots without a hash tag, so keep
      * single reads outside Sentinel and Standalone (unlike upstream conductor-oss/conductor#1960,
      * which adds per-node cluster pipelining in redis-configuration).
+     *
+     * <p>Partial backport from upstream conductor-oss/conductor#1960 (main, not yet released;
+     * likely v4.0.0).
      */
     public List<String> mget(String... keys) {
         if (keys.length == 0) {

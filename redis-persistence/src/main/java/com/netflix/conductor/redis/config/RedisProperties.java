@@ -114,6 +114,9 @@ public class RedisProperties {
     /**
      * Load the tasks of a workflow with one batched read instead of one GET per task. On Redis
      * Cluster, where task keys can span slots, single GETs are kept to avoid CROSSSLOT errors.
+     *
+     * <p>Partial backport from upstream conductor-oss/conductor#1960 (main, not yet released;
+     * likely v4.0.0).
      */
     private boolean batchedTaskReadsEnabled = false;
 

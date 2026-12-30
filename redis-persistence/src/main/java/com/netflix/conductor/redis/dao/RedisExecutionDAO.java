@@ -410,7 +410,10 @@ public class RedisExecutionDAO extends BaseDynoDAO
                 .collect(Collectors.toList());
     }
 
-    /** One batched MGET read on standalone/sentinel; single GET fallback elsewhere. */
+    /**
+     * One batched MGET read on standalone/sentinel; single GET fallback elsewhere. Partial backport
+     * from upstream conductor-oss/conductor#1960 (main, not yet released; likely v4.0.0).
+     */
     private List<String> readBatched(List<String> taskIds) {
         String[] keys = new String[taskIds.size()];
         for (int i = 0; i < keys.length; i++) {
