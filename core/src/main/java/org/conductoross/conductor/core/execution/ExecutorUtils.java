@@ -30,6 +30,9 @@ public class ExecutorUtils {
      * The soonest a workflow is checked again. A postpone of 0 makes the decider message due at
      * once, so a workflow whose deadline has just passed, or is less than a second away, would be
      * swept again and again until the task that owns the deadline acts on it.
+     *
+     * <p>Partial backport from upstream conductor-oss/conductor#1884 (main, not yet released;
+     * likely v4.0.0).
      */
     private static final long MIN_POSTPONE_SECONDS = 1;
 
@@ -50,6 +53,8 @@ public class ExecutorUtils {
                         candidateSeconds = workflowOffsetTimeoutSeconds;
                     } else {
                         long deltaInMillis = taskModel.getWaitTimeout() - currentTimeMillis;
+                        // Partial backport from upstream conductor-oss/conductor#1884 (main, not
+                        // yet released; likely v4.0.0).
                         // rounded up: a wait with half a second left is checked after it ends
                         candidateSeconds = (deltaInMillis > 0) ? (deltaInMillis + 999) / 1000 : 0;
                     }

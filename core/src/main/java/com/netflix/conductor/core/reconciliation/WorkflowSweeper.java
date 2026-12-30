@@ -148,6 +148,8 @@ public class WorkflowSweeper {
                     if (taskModel.getWaitTimeout() == 0) {
                         candidateSeconds = workflowOffsetTimeout;
                     } else {
+                        // Partial backport from upstream conductor-oss/conductor#1884 (main, not
+                        // yet released; likely v4.0.0).
                         // waitTimeout is an absolute epoch ms; compute remaining seconds, rounded
                         // up so that a wait with half a second left is checked after it ends.
                         long deltaInMillis =
@@ -200,6 +202,8 @@ public class WorkflowSweeper {
                 postponeDurationSeconds = candidateSeconds;
             }
         }
+        // Partial backport from upstream conductor-oss/conductor#1884 (main, not yet released;
+        // likely v4.0.0).
         // Default to the soonest re-evaluation if no eligible task delay is found. Never 0: that
         // makes the decider message due at once, and the workflow would be swept in a loop until
         // the task that owns the deadline acts on it.
