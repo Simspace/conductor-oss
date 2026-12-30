@@ -69,6 +69,12 @@ public class JedisSentinel implements JedisCommands {
         }
     }
 
+    public List<String> mget(String... keys) {
+        try (Jedis jedis = jedisPool.getResource()) {
+            return jedis.mget(keys);
+        }
+    }
+
     @Override
     public Boolean exists(String key) {
         try (Jedis jedis = jedisPool.getResource()) {

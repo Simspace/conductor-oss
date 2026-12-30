@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.redis.jedis;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -68,6 +69,33 @@ public class JedisProxy {
 
     public String get(String key) {
         return jedisCommands.get(key);
+    }
+
+    /**
+     * Preserves order and nulls. Redis Cluster is not supported for batched reads: task keys can
+     * span slots without a hash tag, so anything outside Sentinel and Standalone falls back to
+     * single GETs to avoid CROSSSLOT errors (upstream conductor-oss/conductor#1960 adds per-node
+     * cluster pipelining using Jedis 6+/7+ ClusterConnectionProvider APIs not present in Jedis
+     * 3.3.0).
+     *
+     * <p>Partial backport from upstream conductor-oss/conductor#1960 (main, not yet released;
+     * likely v4.0.0).
+     */
+    public List<String> mget(String... keys) {
+        if (keys.length == 0) {
+            return List.of();
+        }
+        if (jedisCommands instanceof JedisSentinel sentinel) {
+            return sentinel.mget(keys);
+        }
+        if (jedisCommands instanceof JedisStandalone standalone) {
+            return standalone.mget(keys);
+        }
+        List<String> values = new ArrayList<>(keys.length);
+        for (String key : keys) {
+            values.add(get(key));
+        }
+        return values;
     }
 
     public Long zcard(String key) {

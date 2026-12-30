@@ -60,6 +60,9 @@ public class RedisExecutionDAO extends BaseDynoDAO
     private static final String EVENT_EXECUTION = "EVENT_EXECUTION";
     private final int ttlEventExecutionSeconds;
 
+    /** True: load the tasks of a workflow in one batched read; false: one GET per task. */
+    private final boolean batchedTaskReads;
+
     public RedisExecutionDAO(
             JedisProxy jedisProxy,
             ObjectMapper objectMapper,
@@ -68,6 +71,10 @@ public class RedisExecutionDAO extends BaseDynoDAO
         super(jedisProxy, objectMapper, conductorProperties, properties);
 
         ttlEventExecutionSeconds = (int) properties.getEventExecutionPersistenceTTL().getSeconds();
+        this.batchedTaskReads = properties.isBatchedTaskReadsEnabled();
+        LOGGER.info(
+                "Task reads for a workflow: {}",
+                batchedTaskReads ? "one batched read" : "one GET per task");
     }
 
     private static String dateStr(Long timeInMs) {
@@ -374,11 +381,19 @@ public class RedisExecutionDAO extends BaseDynoDAO
                 .orElse(null);
     }
 
+    /**
+     * Loads the given tasks. With {@code conductor.redis.batched-task-reads-enabled=true} it uses
+     * one batched read instead of one round trip per task on standalone and sentinel Redis. With
+     * the default, {@code false}, it reads one task at a time. Either way, ids with no stored task
+     * are skipped and the order of {@code taskIds} is preserved.
+     */
     @Override
     public List<TaskModel> getTasks(List<String> taskIds) {
-        return taskIds.stream()
-                .map(taskId -> nsKey(TASK, taskId))
-                .map(jedisProxy::get)
+        if (taskIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> stored = batchedTaskReads ? readBatched(taskIds) : readOneByOne(taskIds);
+        return stored.stream()
                 .filter(Objects::nonNull)
                 .map(
                         jsonString -> {
@@ -393,6 +408,33 @@ public class RedisExecutionDAO extends BaseDynoDAO
                             return task;
                         })
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * One batched MGET read on standalone/sentinel; single GET fallback elsewhere. Partial backport
+     * from upstream conductor-oss/conductor#1960 (main, not yet released; likely v4.0.0).
+     */
+    private List<String> readBatched(List<String> taskIds) {
+        String[] keys = new String[taskIds.size()];
+        for (int i = 0; i < keys.length; i++) {
+            keys[i] = nsKey(TASK, taskIds.get(i));
+        }
+        List<String> stored = new ArrayList<>(keys.length);
+        for (String value : jedisProxy.mget(keys)) {
+            if (value != null && !value.isEmpty()) {
+                stored.add(value);
+            }
+        }
+        return stored;
+    }
+
+    /** One GET per task, one after another. */
+    private List<String> readOneByOne(List<String> taskIds) {
+        List<String> stored = new ArrayList<>(taskIds.size());
+        for (String taskId : taskIds) {
+            stored.add(jedisProxy.get(nsKey(TASK, taskId)));
+        }
+        return stored;
     }
 
     @Override
