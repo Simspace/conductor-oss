@@ -72,9 +72,11 @@ public class JedisProxy {
     }
 
     /**
-     * Preserves order and nulls. Redis Cluster task keys can span slots without a hash tag, so keep
-     * single reads outside Sentinel and Standalone (unlike upstream conductor-oss/conductor#1960,
-     * which adds per-node cluster pipelining in redis-configuration).
+     * Preserves order and nulls. Redis Cluster is not supported for batched reads: task keys can
+     * span slots without a hash tag, so anything outside Sentinel and Standalone falls back to
+     * single GETs to avoid CROSSSLOT errors (upstream conductor-oss/conductor#1960 adds per-node
+     * cluster pipelining using Jedis 6+/7+ ClusterConnectionProvider APIs not present in Jedis
+     * 3.3.0).
      *
      * <p>Partial backport from upstream conductor-oss/conductor#1960 (main, not yet released;
      * likely v4.0.0).
