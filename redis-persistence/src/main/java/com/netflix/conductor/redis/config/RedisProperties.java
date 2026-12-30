@@ -111,6 +111,12 @@ public class RedisProperties {
 
     private String clientName = null;
 
+    /**
+     * Load the tasks of a workflow with one batched read instead of one GET per task. On Redis
+     * Cluster, where task keys can span slots, single GETs are kept to avoid CROSSSLOT errors.
+     */
+    private boolean batchedTaskReadsEnabled = false;
+
     public int getNumTestsPerEvictionRun() {
         return numTestsPerEvictionRun;
     }
@@ -301,5 +307,13 @@ public class RedisProperties {
 
     public void setClientName(String clientName) {
         this.clientName = clientName;
+    }
+
+    public boolean isBatchedTaskReadsEnabled() {
+        return batchedTaskReadsEnabled;
+    }
+
+    public void setBatchedTaskReadsEnabled(boolean batchedTaskReadsEnabled) {
+        this.batchedTaskReadsEnabled = batchedTaskReadsEnabled;
     }
 }

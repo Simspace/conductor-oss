@@ -70,6 +70,10 @@ public class JedisStandalone implements JedisCommands {
         return executeInJedis(jedis -> jedis.get(key));
     }
 
+    public List<String> mget(String... keys) {
+        return executeInJedis(jedis -> jedis.mget(keys));
+    }
+
     @Override
     public Boolean exists(String key) {
         return executeInJedis(jedis -> jedis.exists(key));

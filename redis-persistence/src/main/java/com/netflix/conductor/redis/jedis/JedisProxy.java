@@ -12,6 +12,7 @@
  */
 package com.netflix.conductor.redis.jedis;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -68,6 +69,28 @@ public class JedisProxy {
 
     public String get(String key) {
         return jedisCommands.get(key);
+    }
+
+    /**
+     * Preserves order and nulls. Redis Cluster task keys can span slots without a hash tag, so keep
+     * single reads outside Sentinel and Standalone (unlike upstream conductor-oss/conductor#1960,
+     * which adds per-node cluster pipelining in redis-configuration).
+     */
+    public List<String> mget(String... keys) {
+        if (keys.length == 0) {
+            return List.of();
+        }
+        if (jedisCommands instanceof JedisSentinel sentinel) {
+            return sentinel.mget(keys);
+        }
+        if (jedisCommands instanceof JedisStandalone standalone) {
+            return standalone.mget(keys);
+        }
+        List<String> values = new ArrayList<>(keys.length);
+        for (String key : keys) {
+            values.add(get(key));
+        }
+        return values;
     }
 
     public Long zcard(String key) {
