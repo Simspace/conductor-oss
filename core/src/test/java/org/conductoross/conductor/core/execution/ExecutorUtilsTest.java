@@ -114,6 +114,37 @@ public class ExecutorUtilsTest {
         assertEquals(30, result.getSeconds());
     }
 
+    /**
+     * A WAIT with less than a second left is checked again once it has ended, not at once: a
+     * postpone of 0 would sweep the workflow in a loop until the wait completes.
+     */
+    @Test
+    public void computePostponeRoundsAWaitWithLessThanASecondLeftUp() {
+        TaskModel wait = newTask(TaskType.TASK_TYPE_WAIT, TaskModel.Status.IN_PROGRESS);
+        wait.setWaitTimeout(System.currentTimeMillis() + 400);
+
+        WorkflowModel workflow = newWorkflow(Arrays.asList(wait), 0);
+        Duration result =
+                ExecutorUtils.computePostpone(
+                        workflow, Duration.ofSeconds(30), Duration.ofSeconds(3600));
+
+        assertEquals(1L, result.getSeconds());
+    }
+
+    /** A WAIT that is already past its end is checked again after a second, not at once. */
+    @Test
+    public void computePostponeGivesAnOverdueWaitTheOneSecondMinimum() {
+        TaskModel wait = newTask(TaskType.TASK_TYPE_WAIT, TaskModel.Status.IN_PROGRESS);
+        wait.setWaitTimeout(System.currentTimeMillis() - 5_000);
+
+        WorkflowModel workflow = newWorkflow(Arrays.asList(wait), 0);
+        Duration result =
+                ExecutorUtils.computePostpone(
+                        workflow, Duration.ofSeconds(30), Duration.ofSeconds(3600));
+
+        assertEquals(1L, result.getSeconds());
+    }
+
     private WorkflowModel newWorkflow(List<TaskModel> tasks, long timeoutSeconds) {
         WorkflowDef workflowDef = new WorkflowDef();
         workflowDef.setTimeoutSeconds(timeoutSeconds);

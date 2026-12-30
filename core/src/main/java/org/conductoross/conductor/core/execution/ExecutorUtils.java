@@ -26,6 +26,13 @@ import static com.netflix.conductor.common.metadata.tasks.TaskType.TASK_TYPE_WAI
 @Slf4j
 public class ExecutorUtils {
 
+    /**
+     * The soonest a workflow is checked again. A postpone of 0 makes the decider message due at
+     * once, so a workflow whose deadline has just passed, or is less than a second away, would be
+     * swept again and again until the task that owns the deadline acts on it.
+     */
+    private static final long MIN_POSTPONE_SECONDS = 1;
+
     public static Duration computePostpone(
             WorkflowModel workflowModel,
             Duration workflowOffsetTimeout,
@@ -42,9 +49,9 @@ public class ExecutorUtils {
                     if (taskModel.getWaitTimeout() == 0) {
                         candidateSeconds = workflowOffsetTimeoutSeconds;
                     } else {
-                        long deltaInSeconds =
-                                (taskModel.getWaitTimeout() - currentTimeMillis) / 1000;
-                        candidateSeconds = (deltaInSeconds > 0) ? deltaInSeconds : 0;
+                        long deltaInMillis = taskModel.getWaitTimeout() - currentTimeMillis;
+                        // rounded up: a wait with half a second left is checked after it ends
+                        candidateSeconds = (deltaInMillis > 0) ? (deltaInMillis + 999) / 1000 : 0;
                     }
                 } else if (taskModel.getTaskType().equals(TaskType.TASK_TYPE_HUMAN)) {
                     candidateSeconds = workflowOffsetTimeoutSeconds;
@@ -105,6 +112,6 @@ public class ExecutorUtils {
                 unackSeconds,
                 workflowOffsetTimeoutSeconds,
                 workflowModel.getWorkflowId());
-        return Duration.ofSeconds(Math.max(0, unackSeconds));
+        return Duration.ofSeconds(Math.max(MIN_POSTPONE_SECONDS, unackSeconds));
     }
 }
